@@ -60,6 +60,8 @@ header.top p { margin: 0; color: var(--muted); }
 .guide.v { top: 0; bottom: 0; left: 50%; border-left-width: 1px; }
 .guide.h { left: 0; right: 0; top: 50%; border-top-width: 1px; }
 .guide.snap { border-color: #ff3fa4; border-style: solid; }
+.guide.v.item, .guide.h.item { border-color: #ff3fa4; border-style: solid; }
+.snap-target { position: absolute; pointer-events: none; border: 1px dotted #ff3fa4; }
 .sel span { position: absolute; left: -1px; bottom: 100%; background: #e2c83c; color: #111; font: 500 11px/1.5 var(--f-mono); padding: 0 5px; white-space: nowrap; }
 .device-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; color: #9aa0a6; font: 12px var(--f-mono); gap: 10px; flex-wrap: wrap; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
@@ -149,7 +151,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
           <button id="view-gallery" aria-pressed="false">Gallery</button>
         </div>
         <button class="btn" id="play">▶ Play rotation</button>
-        <button class="btn" id="guides" aria-pressed="false" title="Show the screen's center lines. Items snap to them while you drag; hold Alt to drag freely.">⌖ Center lines</button>
+        <button class="btn" id="guides" aria-pressed="false" title="Show the screen's center lines. While you drag, items snap to the screen's center and to the centers and edges of other items; hold Alt to drag freely.">⌖ Center lines</button>
         <span class="status" id="coords"></span>
       </div>
       <div class="device">
@@ -157,6 +159,10 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
           <canvas id="stage" width="600" height="448"></canvas>
           <div class="guide v" id="guide-v" hidden></div>
           <div class="guide h" id="guide-h" hidden></div>
+          <div class="guide v item" id="snap-x" hidden></div>
+          <div class="guide h item" id="snap-y" hidden></div>
+          <div class="snap-target" id="snap-tx" hidden></div>
+          <div class="snap-target" id="snap-ty" hidden></div>
           <div class="sel" id="sel" hidden><span id="sel-label"></span></div>
         </div>
         <div class="device-foot">
@@ -2319,8 +2325,17 @@ try { guidesOn = localStorage.getItem(BOARD.store + "-guides") === "1"; } catch 
 function showGuides() {
   const v = $("#guide-v"), hz = $("#guide-h"), show = !playState && (guidesOn || !!drag);
   v.hidden = hz.hidden = !show;
-  v.classList.toggle("snap", !!(drag && drag.snapX));
-  hz.classList.toggle("snap", !!(drag && drag.snapY));
+  const sx = drag && drag.snapX, sy = drag && drag.snapY;
+  v.classList.toggle("snap", !!(sx && !sx.target));
+  hz.classList.toggle("snap", !!(sy && !sy.target));
+  // Lines and dotted outlines for snaps to another item.
+  const line = $("#snap-x"), lineY = $("#snap-y"), tx = $("#snap-tx"), ty = $("#snap-ty");
+  line.hidden = !(sx && sx.target); lineY.hidden = !(sy && sy.target);
+  if (!line.hidden) line.style.left = (sx.pos / W * 100) + "%";
+  if (!lineY.hidden) lineY.style.top = (sy.pos / H * 100) + "%";
+  const outline = (div, snap) => { const b = snap && snap.target && boxes[snap.target]; div.hidden = !b;
+    if (b) Object.assign(div.style, { left: ((b.x - 2) / W * 100) + "%", top: ((b.y - 2) / H * 100) + "%", width: ((b.w + 4) / W * 100) + "%", height: ((b.h + 4) / H * 100) + "%" }); };
+  outline(tx, sx); outline(ty, sy);
   $("#guides").setAttribute("aria-pressed", String(guidesOn));
 }
 $("#guides").onclick = () => { guidesOn = !guidesOn; try { localStorage.setItem(BOARD.store + "-guides", guidesOn ? "1" : "0"); } catch (e) {} showGuides(); };
@@ -2361,17 +2376,34 @@ screen.addEventListener("pointermove", (ev) => {
   el.x = clamp(Math.round(drag.ex + p.x - drag.sx), -80, W + 80);
   el.y = clamp(Math.round(drag.ey + p.y - drag.sy), -80, H + 80);
   render();
-  // Snap the item's center to the screen's center lines (Alt drags freely).
-  const b = boxes[drag.id], snapPx = Math.max(6, Math.round(W / 100));
-  drag.snapX = drag.snapY = false;
+  // Snap to the screen's center lines, and to other items' centers and
+  // edges (center to center, left to left, and so on). Alt drags freely.
+  const b = boxes[drag.id];
+  drag.snapX = drag.snapY = null;
   if (b && !ev.altKey) {
-    const dx = Math.round(W / 2 - (b.x + b.w / 2)), dy = Math.round(H / 2 - (b.y + b.h / 2));
-    if (Math.abs(dx) <= snapPx) { el.x += dx; drag.snapX = true; }
-    if (Math.abs(dy) <= snapPx) { el.y += dy; drag.snapY = true; }
+    drag.snapX = findSnap(b, "x"); drag.snapY = findSnap(b, "y");
+    if (drag.snapX) el.x += drag.snapX.d;
+    if (drag.snapY) el.y += drag.snapY.d;
     if (drag.snapX || drag.snapY) render();
   }
   syncXY();
 });
+// Best snap along one axis for box b: { d: shift, pos: line position,
+// target: other item's id, or null for the screen's center }.
+function findSnap(b, axis) {
+  const snapPx = Math.max(6, Math.round(W / 100)), X = axis === "x";
+  const lo = X ? b.x : b.y, len = X ? b.w : b.h, mine = [lo, lo + len / 2, lo + len];
+  let best = null;
+  const tryLine = (pos, k, target) => { const d = Math.round(pos - mine[k]);
+    if (Math.abs(d) <= snapPx && (!best || Math.abs(d) < Math.abs(best.d) || (Math.abs(d) === Math.abs(best.d) && k === 1 && best.k !== 1))) best = { d, pos, target, k }; };
+  tryLine((X ? W : H) / 2, 1, null);
+  for (const [id, o] of Object.entries(boxes)) {
+    if (id === drag.id) continue;
+    const olo = X ? o.x : o.y, olen = X ? o.w : o.h;
+    [olo, olo + olen / 2, olo + olen].forEach((pos, k) => tryLine(pos, k, id));
+  }
+  return best;
+}
 const endDrag = () => { if (drag) { drag = null; save(); showGuides(); } };
 screen.addEventListener("pointerup", endDrag);
 screen.addEventListener("pointercancel", endDrag);
@@ -2482,10 +2514,14 @@ function buildProps(container, el) {
   const f = h("div", { class: "fields" });
   if (el.id !== "overlay") f.append(field("Name", text(el, "name", "list")));
   f.append(field("x", num(el, "x", -80, W + 80, null, true)), field("y", num(el, "y", -80, H + 80, null, true)));
+  // Center on the screen, or on another item.
+  const on = h("select", { id: `p-${el.id}-center-on` }, h("option", { value: "" }, "The screen"));
+  for (const id of Object.keys(boxes)) if (id !== el.id) { const o = findEl(id); if (o) on.append(h("option", { value: id }, o.name || id)); }
   const centerOn = (axis) => { const b = boxes[el.id]; if (!b) return;
-    if (axis === "x") el.x += Math.round(W / 2 - (b.x + b.w / 2)); else el.y += Math.round(H / 2 - (b.y + b.h / 2));
+    const t = on.value && boxes[on.value], c = t ? { x: t.x + t.w / 2, y: t.y + t.h / 2 } : { x: W / 2, y: H / 2 };
+    if (axis === "x") el.x += Math.round(c.x - (b.x + b.w / 2)); else el.y += Math.round(c.y - (b.y + b.h / 2));
     render(); syncXY(); save(); };
-  f.append(h("div", { class: "toolbar field wide" },
+  f.append(field("Center on", on), h("div", { class: "toolbar field wide" },
     h("button", { type: "button", class: "btn small", id: `p-${el.id}-cx`, onclick: () => centerOn("x") }, "↔ Center across"),
     h("button", { type: "button", class: "btn small", id: `p-${el.id}-cy`, onclick: () => centerOn("y") }, "↕ Center up and down")));
   if (el.type === "wifi") {
