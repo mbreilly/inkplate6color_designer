@@ -56,6 +56,10 @@ header.top p { margin: 0; color: var(--muted); }
 .screen:focus-visible { box-shadow: 0 0 0 3px var(--accent); }
 .screen canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; image-rendering: crisp-edges; cursor: default; }
 .sel { position: absolute; border: 1px dashed #e2c83c; box-shadow: 0 0 0 1px rgb(0 0 0 / .6); pointer-events: none; }
+.guide { position: absolute; pointer-events: none; border-color: rgb(226 200 60 / .85); border-style: dashed; border-width: 0; }
+.guide.v { top: 0; bottom: 0; left: 50%; border-left-width: 1px; }
+.guide.h { left: 0; right: 0; top: 50%; border-top-width: 1px; }
+.guide.snap { border-color: #ff3fa4; border-style: solid; }
 .sel span { position: absolute; left: -1px; bottom: 100%; background: #e2c83c; color: #111; font: 500 11px/1.5 var(--f-mono); padding: 0 5px; white-space: nowrap; }
 .device-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; color: #9aa0a6; font: 12px var(--f-mono); gap: 10px; flex-wrap: wrap; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
@@ -145,11 +149,14 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
           <button id="view-gallery" aria-pressed="false">Gallery</button>
         </div>
         <button class="btn" id="play">▶ Play rotation</button>
+        <button class="btn" id="guides" aria-pressed="false" title="Show the screen's center lines. Items snap to them while you drag; hold Alt to drag freely.">⌖ Center lines</button>
         <span class="status" id="coords"></span>
       </div>
       <div class="device">
         <div class="screen" id="screen" tabindex="0" aria-label="Inkplate screen preview. Drag items to move them; arrow keys nudge the selected item.">
           <canvas id="stage" width="600" height="448"></canvas>
+          <div class="guide v" id="guide-v" hidden></div>
+          <div class="guide h" id="guide-h" hidden></div>
           <div class="sel" id="sel" hidden><span id="sel-label"></span></div>
         </div>
         <div class="device-foot">
@@ -1001,7 +1008,20 @@ function render() {
   sctx.putImageData(frame, 0, 0);
   placeSelection();
 }
+// Center crosshair: always on with the "Center lines" button, and while dragging.
+// A line turns solid pink when the dragged item is snapped to it.
+let guidesOn = false;
+try { guidesOn = localStorage.getItem(BOARD.store + "-guides") === "1"; } catch (e) {}
+function showGuides() {
+  const v = $("#guide-v"), hz = $("#guide-h"), show = !playState && (guidesOn || !!drag);
+  v.hidden = hz.hidden = !show;
+  v.classList.toggle("snap", !!(drag && drag.snapX));
+  hz.classList.toggle("snap", !!(drag && drag.snapY));
+  $("#guides").setAttribute("aria-pressed", String(guidesOn));
+}
+$("#guides").onclick = () => { guidesOn = !guidesOn; try { localStorage.setItem(BOARD.store + "-guides", guidesOn ? "1" : "0"); } catch (e) {} showGuides(); };
 function placeSelection() {
+  showGuides();
   const b = boxes[selected], sel = $("#sel");
   if (!b || playState) { sel.hidden = true; $("#coords").textContent = ""; return; }
   sel.hidden = false;
@@ -1036,9 +1056,19 @@ screen.addEventListener("pointermove", (ev) => {
   const el = findEl(drag.id);
   el.x = clamp(Math.round(drag.ex + p.x - drag.sx), -80, W + 80);
   el.y = clamp(Math.round(drag.ey + p.y - drag.sy), -80, H + 80);
-  render(); syncXY();
+  render();
+  // Snap the item's center to the screen's center lines (Alt drags freely).
+  const b = boxes[drag.id], snapPx = Math.max(6, Math.round(W / 100));
+  drag.snapX = drag.snapY = false;
+  if (b && !ev.altKey) {
+    const dx = Math.round(W / 2 - (b.x + b.w / 2)), dy = Math.round(H / 2 - (b.y + b.h / 2));
+    if (Math.abs(dx) <= snapPx) { el.x += dx; drag.snapX = true; }
+    if (Math.abs(dy) <= snapPx) { el.y += dy; drag.snapY = true; }
+    if (drag.snapX || drag.snapY) render();
+  }
+  syncXY();
 });
-const endDrag = () => { if (drag) { drag = null; save(); } };
+const endDrag = () => { if (drag) { drag = null; save(); showGuides(); } };
 screen.addEventListener("pointerup", endDrag);
 screen.addEventListener("pointercancel", endDrag);
 screen.addEventListener("keydown", (ev) => {
@@ -1148,6 +1178,12 @@ function buildProps(container, el) {
   const f = h("div", { class: "fields" });
   if (el.id !== "overlay") f.append(field("Name", text(el, "name", "list")));
   f.append(field("x", num(el, "x", -80, W + 80, null, true)), field("y", num(el, "y", -80, H + 80, null, true)));
+  const centerOn = (axis) => { const b = boxes[el.id]; if (!b) return;
+    if (axis === "x") el.x += Math.round(W / 2 - (b.x + b.w / 2)); else el.y += Math.round(H / 2 - (b.y + b.h / 2));
+    render(); syncXY(); save(); };
+  f.append(h("div", { class: "toolbar field wide" },
+    h("button", { type: "button", class: "btn small", id: `p-${el.id}-cx`, onclick: () => centerOn("x") }, "↔ Center across"),
+    h("button", { type: "button", class: "btn small", id: `p-${el.id}-cy`, onclick: () => centerOn("y") }, "↕ Center up and down")));
   if (el.type === "wifi") {
     f.append(field("Size (px)", num(el, "size", 8, 64)), fieldDiv("Ink when connected", inkPicker(el, "color"), true), fieldDiv("Ink when there's no WiFi", inkPicker(el, "offColor"), true),
       h("p", { class: "note wide" }, "Shows whether the last connection worked (the device goes online after a redraw when weather or the schedule is due). Switch it in Weather → Preview values."));
