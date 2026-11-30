@@ -1424,6 +1424,23 @@ int drawScreen(int screen, const struct tm &local)
     return -1;
 }
 
+// A full refresh in black-and-white mode leaves large black areas a washed-out
+// gray. Two extra partial updates fix that with no flashing: against an all-white
+// "before" picture, every black pixel gets driven black again; against an
+// all-black one, every white pixel gets driven white again. The buffer holds
+// the main screen again afterwards.
+void deepenInks(const struct tm &local)
+{
+    display.clearDisplay(); // all white
+    display.preloadScreen();
+    drawMain(local);
+    display.partialUpdate(true);
+    display.fillScreen(BLACK);
+    display.preloadScreen();
+    drawMain(local);
+    display.partialUpdate(true);
+}
+
 struct tm localTm(uint32_t minute)
 {
     time_t t = (time_t)minute * 60;
@@ -1503,6 +1520,8 @@ void setup()
     else
     {
         display.display();
+        if (shown < 0)
+            deepenInks(local);
         quickUpdates = 0;
     }
     shownScreen = shown;
